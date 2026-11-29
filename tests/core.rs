@@ -77,17 +77,94 @@ fn model_identity_is_strict() {
     assert!(sensor::model(0x2b8510de, 0x12341043).is_none());
     assert!(sensor::model(0x123410de, 0x89e31043).is_none());
 }
-#[test]
-fn adapter_absent_ambiguous_and_override() {
-    assert!(sensor::select_adapter(&[], None).is_err());
-    assert!(sensor::select_adapter(&[1, 2], None).is_err());
-    assert_eq!(sensor::select_adapter(&[2, 1], Some(2)).unwrap(), 2);
-    assert!(sensor::select_adapter(&[1, 2], Some(8)).is_err());
+/// Lithium's layout after the NVIDIA modules left the initramfs (2026-11-29).
+fn fake_sysfs() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    for name in ["i2c-7", "i2c-2", "i2c-3x", "other"] {
-        std::fs::create_dir(dir.path().join(name)).unwrap();
+    let (bus, pci) = (dir.path().join("i2c"), dir.path().join("pci"));
+    let add = |root: &std::path::Path, entry: &str, name: &str| {
+        std::fs::create_dir_all(root.join(entry)).unwrap();
+        std::fs::write(root.join(entry).join("name"), format!("{name}\n")).unwrap();
+    };
+    add(&bus, "i2c-0", "Synopsys DesignWare I2C adapter");
+    add(&bus, "i2c-1", "SMBus PIIX4 adapter port 0 at 0b00");
+    add(&bus, "1-0051", "spd5118");
+    for n in 1..=7 {
+        let name = format!("NVIDIA i2c adapter {n} at 1:00.0");
+        add(&bus, &format!("i2c-{}", n + 3), &name);
+        add(&pci, &format!("i2c-{}", n + 3), &name);
     }
-    assert_eq!(sensor::adapters(dir.path()).unwrap(), vec![2, 7]);
+    std::fs::create_dir(pci.join("i2c-3x")).unwrap();
+    dir
+}
+fn adapter(bus: u32, name: &str, pci_local: bool) -> I2cAdapter {
+    I2cAdapter {
+        bus,
+        name: name.into(),
+        pci_local,
+    }
+}
+#[test]
+fn adapters_are_listed_from_sysfs_with_pci_locality() {
+    let dir = fake_sysfs();
+    let all = sensor::adapters(&dir.path().join("i2c"), &dir.path().join("pci")).unwrap();
+    assert_eq!(all.len(), 9);
+    assert_eq!(all[0], adapter(0, "Synopsys DesignWare I2C adapter", false));
+    assert_eq!(
+        all[1],
+        adapter(1, "SMBus PIIX4 adapter port 0 at 0b00", false)
+    );
+    assert_eq!(all[2], adapter(4, "NVIDIA i2c adapter 1 at 1:00.0", true));
+    assert!(all[2..].iter().all(|a| a.pci_local));
+    // Without a readable host listing, the GPU's own adapters are still found.
+    let local = sensor::adapters(&dir.path().join("missing"), &dir.path().join("pci")).unwrap();
+    assert_eq!(local.len(), 7);
+    assert!(sensor::adapters(&dir.path().join("i2c"), &dir.path().join("missing")).is_err());
+}
+#[test]
+fn adapter_selection_is_exact_pci_local_and_never_guesses() {
+    let dir = fake_sysfs();
+    let all = sensor::adapters(&dir.path().join("i2c"), &dir.path().join("pci")).unwrap();
+    let select = |name| sensor::select_adapter(&all, name).map(|a| a.bus);
+    assert_eq!(select(Some("NVIDIA i2c adapter 1 at 1:00.0")).unwrap(), 4);
+    assert_eq!(select(Some("NVIDIA i2c adapter 7 at 1:00.0")).unwrap(), 10);
+    assert!(select(None).is_err()); // several local adapters: ambiguous
+    assert!(select(Some("NVIDIA i2c adapter 1")).is_err()); // exact names only
+    assert!(select(Some("NVIDIA i2c adapter 10 at 1:00.0")).is_err());
+    // An adapter outside the GPU's PCI directory (here the RAM SPD bus) is never chosen.
+    assert!(select(Some("SMBus PIIX4 adapter port 0 at 0b00")).is_err());
+    let only = [adapter(0, "other", false), adapter(4, "gpu", true)];
+    assert_eq!(sensor::select_adapter(&only, None).unwrap().bus, 4);
+    assert!(sensor::select_adapter(&only[..1], None).is_err());
+    let twins = [adapter(4, "gpu", true), adapter(5, "gpu", true)];
+    assert!(sensor::select_adapter(&twins, Some("gpu")).is_err());
+}
+#[test]
+fn assigned_adapter_follows_renumbering_by_name() {
+    let (_, _, mut device, _) = setup(1.0, 100.0);
+    device.configured_adapter = Some("NVIDIA i2c adapter 1 at 1:00.0".into());
+    let listing = |offset: u32| {
+        Ok((1..=7)
+            .map(|n| {
+                adapter(
+                    n + offset,
+                    &format!("NVIDIA i2c adapter {n} at 1:00.0"),
+                    true,
+                )
+            })
+            .collect())
+    };
+    sensor::assign(&mut device, listing(0));
+    assert_eq!(device.selected_adapter, Some(1));
+    sensor::assign(&mut device, listing(3));
+    assert_eq!(device.selected_adapter, Some(4));
+    assert_eq!(device.i2c_adapters, (4..=10).collect::<Vec<_>>());
+    assert!(device.sensor_error.is_none());
+    sensor::assign(&mut device, Err(anyhow::anyhow!("sysfs gone")));
+    assert_eq!(device.selected_adapter, None);
+    assert_eq!(device.sensor_error.as_deref(), Some("sysfs gone"));
+    device.sensor_supported = false;
+    sensor::assign(&mut device, listing(0));
+    assert_eq!(device.selected_adapter, None);
 }
 #[test]
 fn uuid_survives_index_change() {
@@ -437,12 +514,18 @@ fn optional_config_only_falls_back_when_absent() {
     assert!(Config::read_optional(&path).is_err());
     std::fs::write(
         &path,
-        "gpu_uuid = 'GPU-configured'\n[adapters]\nGPU-configured = 3\n",
+        "gpu_uuid = 'GPU-configured'\n[adapters]\nGPU-configured = 'NVIDIA i2c adapter 1 at 1:00.0'\n",
     )
     .unwrap();
     let config = Config::read_optional(&path).unwrap();
     assert_eq!(config.gpu_uuid.as_deref(), Some("GPU-configured"));
-    assert_eq!(config.adapters["GPU-configured"], 3);
+    assert_eq!(
+        config.adapters["GPU-configured"],
+        "NVIDIA i2c adapter 1 at 1:00.0"
+    );
+    // Global bus numbers change between boots and are rejected.
+    std::fs::write(&path, "[adapters]\nGPU-configured = 1\n").unwrap();
+    assert!(Config::read_optional(&path).is_err());
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     assert!(Config::read_optional(&path).is_err());

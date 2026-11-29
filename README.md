@@ -56,8 +56,10 @@ pinwatch devices
 sudoedit /etc/pinwatch/pinwatch.toml
 ```
 
-Keep `mode = "monitor"` initially. Set `gpu_uuid` to select one GPU, and populate
-`[adapters]` with its UUID and known sensor adapter when discovery is ambiguous.
+Keep `mode = "monitor"` initially. Set `gpu_uuid` to select one GPU. When the GPU
+has several I²C adapters (NVIDIA cards have seven), map its UUID in `[adapters]` to
+the sensor adapter's exact name as `pinwatch devices` prints it, for example
+`"GPU-your-uuid" = "NVIDIA i2c adapter 1 at 1:00.0"`.
 See the [example configuration](examples/pinwatch.toml). The file is readable by
 all users and writable only by root.
 
@@ -93,6 +95,30 @@ Restart to load the new configuration/binary:
 sudo systemctl restart pinwatchd.service
 systemctl --user restart pinwatch-notify.service  # if enabled; after an upgrade
 ```
+
+#### Migrating `[adapters]` from bus numbers to names
+
+Earlier versions mapped each GPU UUID to a global bus number (`= 1`). Bus numbers
+depend on driver load order and change between boots; a stale number can point at
+another GPU adapter or at a motherboard bus. Integer entries are now rejected
+("invalid type: integer, expected a string") and the daemon will not start with
+one. After installing the new package and **before** restarting the daemon (the
+running daemon keeps its loaded configuration):
+
+```sh
+pinwatch --config /dev/null devices   # ignore the old file; lists adapter names
+sudoedit /etc/pinwatch/pinwatch.toml  # "GPU-your-uuid" = "NVIDIA i2c adapter 1 at 1:00.0"
+sudo systemctl restart pinwatchd.service
+pinwatch devices                      # "*" marks the selected adapter
+```
+
+Use the name of the adapter your old number referred to **when it last worked**,
+not the adapter that number has now. If unsure, verify with the daemon stopped,
+reading exactly one candidate (do not sweep adapters):
+`sudo pinwatch --uuid GPU-your-uuid --adapter "NVIDIA i2c adapter 1 at 1:00.0" status`.
+Six channels near 12 V confirm the sensor; a wrong adapter typically fails with
+`EIO`. The name includes the GPU's PCI location: after moving the card to another
+slot, Pinwatch reports that no adapter has that name, and the entry must be updated.
 
 ### Uninstall
 
@@ -240,17 +266,20 @@ pollers cannot coexist for one UUID. Never remove live lock files/directories;
 locks deliberately persist across exits. This coordinates Pinwatch processes,
 not `sus`, i2cdetect, or unrelated tools: stop other sensor pollers yourself.
 
-Adapter discovery lists only `i2c-N` entries under the GPU's PCI sysfs directory.
-One adapter can be selected automatically. None gives an error; **multiple adapters
-require an explicit UUID-to-adapter mapping**. The old lowest-number heuristic is
-not used. An override must belong to that GPU; no arbitrary bus scanning or sensor
+Only `i2c-N` adapters directly under the GPU's PCI sysfs directory are candidates
+("PCI-local"). `pinwatch devices` lists every host adapter with its bus number, name
+and locality, but other adapters, such as the motherboard SMBus carrying RAM SPD
+EEPROMs, are never opened. A GPU with one adapter is selected automatically. None
+gives an error; **multiple adapters require an exact adapter name in `[adapters]`**.
+Names are resolved again on every poll, so bus renumbering is followed, and the
+name is rechecked after opening the device. No guessing, bus scanning, or sensor
 register writes are performed. Read-only I²C access still needs read/write open
-permission for the kernel ioctl interface. Explicit fallback selection after provisioning:
+permission for the kernel ioctl interface. Explicit fallback selection:
 
 ```sh
 # Example only: choose the adapter from known hardware/reference information.
 # The daemon must be stopped and /run/pinwatch must exist with safe permissions.
-sudo pinwatch --uuid GPU-your-uuid --adapter 1 status
+sudo pinwatch --uuid GPU-your-uuid --adapter "NVIDIA i2c adapter 1 at 1:00.0" status
 ```
 
 Local fallback reads `/etc/pinwatch/pinwatch.toml` when present, including its
@@ -268,10 +297,13 @@ CLI does not need to read local config when using the daemon. `--simulate` force
 local simulation, bypassing the daemon and default config for reproducible fixture
 runs (an explicit `--config` is still honored).
 
-Do not use `i2cdetect` or sweep adapters to discover this sensor. On this host,
-read-only NVML discovery found adapters 1–7, so Pinwatch intentionally declined to
-choose one. The original project's choice of 1 is reference evidence, not proof
-that every installation uses 1.
+Do not use `i2cdetect` or sweep adapters to discover this sensor. The original
+project picks the lowest-numbered PCI-local adapter. On the tested ROG Astral the
+sensor answered on "NVIDIA i2c adapter 1" (verified by direct read; adapter 2
+returned `EIO`). Its bus number was i2c-1 when the NVIDIA modules loaded from the
+initramfs and i2c-4 when they loaded later from the root filesystem. That is
+reference evidence for this model, not proof for every installation, so Pinwatch
+still does not choose among several adapters by itself.
 
 ## NVML on Arch with Nix
 
@@ -302,7 +334,13 @@ No Quickshell configuration or widget is included or changed.
 
 - **NVML missing / initialization failed:** check the dynamic library path, driver
   installation/module, and `/dev/nvidia*` permissions. Simulations remain usable.
-- **No sensor / ambiguous adapters:** check `i2c-dev`, PCI IDs and `[adapters]`.
+- **No sensor / ambiguous adapters:** check `i2c-dev`, PCI IDs and the
+  `[adapters]` name against `pinwatch devices`.
+- **NVML "internal driver error" when started at boot:** systemd resolves
+  `DeviceAllow=char-nvidia` only when the unit starts. The packaged unit therefore
+  loads the NVIDIA module first (`Wants=`/`After=modprobe@nvidia.service`), which
+  matters when the module is not in the initramfs. Keep that ordering in local
+  overrides; a manual `systemctl restart` also re-resolves device access.
   Unsupported models stay unsupported even if NVML can report board power.
 - **Permission denied opening I²C:** check device open permissions and systemd
   DeviceAllow names. A notification companion does not need those permissions.

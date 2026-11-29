@@ -13,7 +13,9 @@ state_file = "/var/lib/pinwatch/history.json"
 # Optional trusted, absolute NVML path. Normally the Arch fallback works automatically.
 # nvml_library = "/usr/lib/libnvidia-ml.so.1"
 
-# Populate using `pinwatch devices`; never guess from an NVML index.
-# With several PCI-local adapters, Pinwatch refuses to choose silently.
+# Sensor adapter per GPU UUID: copy the exact adapter name from `pinwatch devices`.
+# Names are resolved under the GPU's PCI device on every poll; bus numbers (i2c-N)
+# change between boots and are not accepted. With several PCI-local adapters and
+# no entry, Pinwatch refuses to choose.
 [adapters]
-# "GPU-your-uuid" = 1
+# "GPU-your-uuid" = "NVIDIA i2c adapter 1 at 1:00.0"

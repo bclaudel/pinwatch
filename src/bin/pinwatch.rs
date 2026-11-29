@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use pinwatch::{
     backend,
@@ -31,9 +31,9 @@ struct Args {
     /// Force local simulation from a fixture, bypassing the daemon.
     #[arg(long, global = true)]
     simulate: Option<PathBuf>,
-    /// PCI-local adapter override for fallback (requires a single selected GPU).
+    /// Sensor adapter name for fallback, exactly as `devices` lists it (requires a single selected GPU).
     #[arg(long, global = true)]
-    adapter: Option<u32>,
+    adapter: Option<String>,
     #[arg(long, global = true)]
     lock_dir: Option<PathBuf>,
     #[arg(long, global = true)]
@@ -146,11 +146,36 @@ fn show_devices(devices: Vec<DeviceInfo>, json: bool) -> Result<()> {
         )?;
         writeln!(
             stdout,
-            "  sensor supported: {} | adapters: {:?} | selected: {:?}",
-            d.sensor_supported, d.i2c_adapters, d.selected_adapter
+            "  sensor supported: {} | configured adapter: {} | selected: {}",
+            d.sensor_supported,
+            d.configured_adapter
+                .as_ref()
+                .map_or("none".into(), |n| format!("{n:?}")),
+            d.selected_adapter
+                .map_or("none".into(), |bus| format!("i2c-{bus}"))
         )?;
         if let Some(e) = d.sensor_error {
             writeln!(stdout, "  sensor: {e}")?;
+        }
+        if !d.host_i2c_adapters.is_empty() {
+            writeln!(
+                stdout,
+                "  I2C adapters (only PCI-local ones are ever opened):"
+            )?;
+        }
+        for a in &d.host_i2c_adapters {
+            writeln!(
+                stdout,
+                "  {} i2c-{:<3} {:<9}  {}",
+                if Some(a.bus) == d.selected_adapter {
+                    "*"
+                } else {
+                    " "
+                },
+                a.bus,
+                if a.pci_local { "PCI-local" } else { "other" },
+                a.name
+            )?;
         }
         writeln!(
             stdout,
@@ -237,7 +262,7 @@ async fn monitor_locally(
     json: bool,
     continuous: bool,
 ) -> Result<Option<tokio::io::BufReader<tokio::net::UnixStream>>> {
-    let mut config = local_config(args)?;
+    let config = local_config(args)?;
     if config.simulate.is_none() {
         ensure!(
             config.lock_dir == std::path::Path::new("/run/pinwatch"),
@@ -253,15 +278,16 @@ async fn monitor_locally(
         }
     });
     let mut devices = backend::select(&backend.devices()?, uuid, args.index)?;
-    if let Some(adapter) = args.adapter {
+    if let Some(adapter) = &args.adapter {
         ensure!(
             devices.len() == 1,
             "--adapter requires exactly one selected GPU"
         );
-        config.adapters.insert(devices[0].gpu_uuid.clone(), adapter);
-        pinwatch::sensor::select_adapter(&devices[0].i2c_adapters, Some(adapter))?;
-        devices[0].selected_adapter = Some(adapter);
-        devices[0].sensor_error = None;
+        devices[0].configured_adapter = Some(adapter.clone());
+        backend.resolve_adapter(&mut devices[0]);
+        if let Some(error) = &devices[0].sensor_error {
+            bail!("--adapter {adapter:?}: {error}");
+        }
     }
     if matches!(args.command, Command::Devices { .. }) {
         show_devices(devices, json)?;
@@ -306,7 +332,8 @@ async fn monitor_locally(
         sequence += 1;
         let mut gpus = vec![];
         let mut sample_times = vec![];
-        for device in &devices {
+        for device in &mut devices {
+            backend.resolve_adapter(device);
             let at = Instant::now();
             sample_times.push(at);
             let reading = backend.sample(device, sequence);

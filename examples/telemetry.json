@@ -12,8 +12,16 @@
         "pci_address": "0000:01:00.0",
         "model": "SIMULATED ROG-ASTRAL-RTX5090-O32G",
         "sensor_supported": true,
+        "configured_adapter": null,
         "i2c_adapters": [
           1
+        ],
+        "host_i2c_adapters": [
+          {
+            "bus": 1,
+            "name": "SIMULATED i2c adapter 1",
+            "pci_local": true
+          }
         ],
         "selected_adapter": 1,
         "sensor_error": null,

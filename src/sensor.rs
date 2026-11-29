@@ -1,6 +1,7 @@
-use crate::model::Channel;
+use crate::model::{Channel, DeviceInfo, I2cAdapter};
 use anyhow::{Result, bail, ensure};
 use i2cdev::{core::I2CDevice, linux::LinuxI2CDevice};
+use std::path::Path;
 
 pub fn decode(payload: &[u8]) -> Result<[Channel; 6]> {
     ensure!(
@@ -26,8 +27,21 @@ pub fn decode(payload: &[u8]) -> Result<[Channel; 6]> {
     );
     Ok(channels)
 }
-pub fn read(adapter: u32) -> Result<[Channel; 6]> {
-    let mut device = LinuxI2CDevice::new(format!("/dev/i2c-{adapter}"), 0x2b)?;
+/// Reads the sensor on a PCI-local adapter. The adapter's sysfs name is checked again
+/// after opening, so a bus number reassigned since selection is never read.
+pub fn read(pci_dir: &Path, adapter: &I2cAdapter) -> Result<[Channel; 6]> {
+    ensure!(
+        adapter.pci_local,
+        "i2c-{} is not under this GPU",
+        adapter.bus
+    );
+    let mut device = LinuxI2CDevice::new(format!("/dev/i2c-{}", adapter.bus), 0x2b)?;
+    ensure!(
+        name(pci_dir, adapter.bus).is_ok_and(|n| n == adapter.name),
+        "i2c-{} is no longer {:?} under this GPU; not read",
+        adapter.bus,
+        adapter.name
+    );
     // A fixed-length I2C block read, NOT SMBus block-data (device-supplied count).
     decode(&device.smbus_read_i2c_block_data(0x80, 24)?)
 }
@@ -42,33 +56,99 @@ pub fn model(device: u32, subsystem: u32) -> Option<&'static str> {
         _ => None,
     }
 }
-pub fn adapters(pci_root: &std::path::Path) -> Result<Vec<u32>> {
-    let mut adapters = vec![];
-    for entry in std::fs::read_dir(pci_root)? {
+pub const PCI_ROOT: &str = "/sys/bus/pci/devices";
+pub const I2C_ROOT: &str = "/sys/bus/i2c/devices";
+
+fn buses(dir: &Path) -> Result<Vec<u32>> {
+    let mut buses = vec![];
+    for entry in std::fs::read_dir(dir)? {
         let name = entry?.file_name();
         if let Some(number) = name.to_str().and_then(|n| n.strip_prefix("i2c-"))
             && let Ok(number) = number.parse()
         {
-            adapters.push(number);
+            buses.push(number);
         }
     }
-    adapters.sort_unstable();
-    adapters.dedup();
-    Ok(adapters)
+    buses.sort_unstable();
+    buses.dedup();
+    Ok(buses)
 }
-pub fn select_adapter(adapters: &[u32], override_id: Option<u32>) -> Result<u32> {
-    if let Some(id) = override_id {
-        ensure!(
-            adapters.contains(&id),
-            "adapter {id} does not belong to this GPU PCI directory"
-        );
-        return Ok(id);
-    }
-    match adapters {
-        [id] => Ok(*id),
-        [] => bail!("no PCI-local I2C adapter; load i2c-dev and check driver"),
-        _ => bail!(
-            "ambiguous PCI-local I2C adapters {adapters:?}; specify an adapter for this GPU UUID"
+fn name(dir: &Path, bus: u32) -> Result<String> {
+    let name = std::fs::read_to_string(dir.join(format!("i2c-{bus}/name")))?;
+    Ok(name.trim_end().into())
+}
+/// Lists every host adapter from sysfs, marking those directly under `pci_dir`.
+/// Only sysfs files are read; no adapter is opened.
+pub fn adapters(i2c_root: &Path, pci_dir: &Path) -> Result<Vec<I2cAdapter>> {
+    let local = buses(pci_dir)?;
+    // Other adapters are informational; failing to list them never blocks the sensor.
+    let mut all = buses(i2c_root).unwrap_or_default();
+    all.extend(&local);
+    all.sort_unstable();
+    all.dedup();
+    all.into_iter()
+        .map(|bus| {
+            let pci_local = local.contains(&bus);
+            Ok(I2cAdapter {
+                bus,
+                name: if pci_local {
+                    name(pci_dir, bus)?
+                } else {
+                    name(i2c_root, bus).unwrap_or_default()
+                },
+                pci_local,
+            })
+        })
+        .collect()
+}
+/// Selects among PCI-local adapters only: by exact sysfs name, or automatically when
+/// the GPU has exactly one. Anything else is an error, never a guess.
+pub fn select_adapter<'a>(
+    adapters: &'a [I2cAdapter],
+    name: Option<&str>,
+) -> Result<&'a I2cAdapter> {
+    let found: Vec<_> = adapters
+        .iter()
+        .filter(|a| a.pci_local && name.is_none_or(|n| a.name == n))
+        .collect();
+    match (found.as_slice(), name) {
+        ([adapter], _) => Ok(adapter),
+        ([], None) => {
+            bail!("no I2C adapter under this GPU's PCI device; is the NVIDIA driver loaded?")
+        }
+        ([], Some(n)) => {
+            bail!("no I2C adapter named {n:?} under this GPU's PCI device; see `pinwatch devices`")
+        }
+        (_, None) => bail!(
+            "several I2C adapters under this GPU; set its [adapters] entry to one of their names (see `pinwatch devices`)"
         ),
+        (_, Some(n)) => {
+            bail!("several I2C adapters under this GPU are named {n:?}; refusing to choose")
+        }
     }
+}
+/// Updates the adapter fields of `device` from a fresh adapter listing.
+pub fn assign(device: &mut DeviceInfo, adapters: Result<Vec<I2cAdapter>>) {
+    let (adapters, selection) = match adapters {
+        Ok(all) => {
+            let selection =
+                select_adapter(&all, device.configured_adapter.as_deref()).map(|a| a.bus);
+            (all, selection)
+        }
+        Err(e) => (vec![], Err(e)),
+    };
+    device.i2c_adapters = adapters
+        .iter()
+        .filter(|a| a.pci_local)
+        .map(|a| a.bus)
+        .collect();
+    device.host_i2c_adapters = adapters;
+    (device.selected_adapter, device.sensor_error) = match selection {
+        _ if !device.sensor_supported => (
+            None,
+            Some("unsupported PCI device/subsystem; no sensor access".into()),
+        ),
+        Ok(bus) => (Some(bus), None),
+        Err(e) => (None, Some(e.to_string())),
+    };
 }

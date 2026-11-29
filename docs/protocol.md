@@ -58,10 +58,15 @@ Each GPU snapshot contains:
 
 - `device`: `gpu_uuid` (stable identity), `index` (current enumeration only),
   `pci_address` (domain:bus:device.function), `model`, `sensor_supported`,
-  `i2c_adapters`, nullable `selected_adapter`, nullable `sensor_error`, and
-  `capabilities`. Capability fields are nullable `power_min_w`, `power_max_w`,
-  `graphics_min_mhz`, `memory_min_mhz`, `control_status`, and `errors`.
-  Queryable ranges do not prove control permissions.
+  `i2c_adapters` (bus numbers of the PCI-local adapters), nullable
+  `selected_adapter` (bus number), nullable `sensor_error`, and `capabilities`.
+  The v1 additive fields are nullable `configured_adapter` (the configured adapter
+  name) and `host_i2c_adapters`: every host adapter as `{bus, name, pci_local}`;
+  only `pci_local` ones are ever opened. Bus numbers are valid for the current boot
+  only and may change while the daemon runs; identify adapters by name.
+  Capability fields are nullable `power_min_w`, `power_max_w`, `graphics_min_mhz`,
+  `memory_min_mhz`, `control_status`, and `errors`. Queryable ranges do not prove control
+  permissions.
 - `reading`: `sample_sequence`, `sampled_at_unix_ms` (start of acquisition),
   `sample_duration_ms`, nullable `channels`, nullable `connector_total_w`,
   nullable `nvml_board_power_w`, nullable `power_limit_w`, nullable

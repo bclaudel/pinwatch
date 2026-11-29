@@ -25,6 +25,14 @@ pub struct Capabilities {
     pub control_status: String,
     pub errors: Vec<String>,
 }
+/// One host I2C adapter as named in sysfs. Only `pci_local` adapters (directly under the
+/// GPU's PCI device) are ever opened; the others are listed for orientation only.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct I2cAdapter {
+    pub bus: u32,
+    pub name: String,
+    pub pci_local: bool,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceInfo {
     pub gpu_uuid: String,
@@ -32,7 +40,13 @@ pub struct DeviceInfo {
     pub pci_address: String,
     pub model: String,
     pub sensor_supported: bool,
+    /// The `[adapters]` name configured for this UUID, if any.
+    #[serde(default)]
+    pub configured_adapter: Option<String>,
+    /// Bus numbers of the PCI-local adapters (current boot only).
     pub i2c_adapters: Vec<u32>,
+    #[serde(default)]
+    pub host_i2c_adapters: Vec<I2cAdapter>,
     pub selected_adapter: Option<u32>,
     pub sensor_error: Option<String>,
     pub capabilities: Capabilities,

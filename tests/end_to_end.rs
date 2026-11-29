@@ -204,7 +204,10 @@ fn fallback_reads_config_and_cli_selection_overrides_it() {
         lock_dir: dir.path().into(),
         ..Default::default()
     };
-    config.adapters.insert("GPU-SIMULATED-ASTRAL".into(), 1);
+    config.adapters.insert(
+        "GPU-SIMULATED-ASTRAL".into(),
+        "SIMULATED i2c adapter 1".into(),
+    );
     std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
     let run = |extra: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_pinwatch"))
@@ -234,9 +237,14 @@ fn fallback_reads_config_and_cli_selection_overrides_it() {
     assert!(!run(&[]).status.success());
     assert!(run(&["--index", "0"]).status.success());
     assert!(
-        run(&["--uuid", "GPU-SIMULATED-ASTRAL", "--adapter", "1"])
-            .status
-            .success()
+        run(&[
+            "--uuid",
+            "GPU-SIMULATED-ASTRAL",
+            "--adapter",
+            "SIMULATED i2c adapter 1"
+        ])
+        .status
+        .success()
     );
     std::fs::write(&path, "invalid = true").unwrap();
     assert!(!run(&[]).status.success());

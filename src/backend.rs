@@ -6,6 +6,8 @@ use std::{path::Path, time::Instant};
 
 pub trait Backend: Send {
     fn devices(&mut self) -> Result<Vec<DeviceInfo>>;
+    /// Re-resolves the sensor adapter from `configured_adapter`; bus numbers can change.
+    fn resolve_adapter(&self, device: &mut DeviceInfo);
     fn sample(&mut self, device: &DeviceInfo, sequence: u64) -> Reading;
     fn set_power(&mut self, uuid: &str, target_w: f64) -> Result<f64>;
     fn lock_graphics(&mut self, uuid: &str, mhz: u32) -> Result<()>;
@@ -122,36 +124,30 @@ impl Backend for Hardware {
             );
             let uuid = device.uuid()?;
             let model = sensor::model(pci.pci_device_id, pci.pci_sub_system_id.unwrap_or(0));
-            let (adapters, error) =
-                match sensor::adapters(&Path::new("/sys/bus/pci/devices").join(&pci_address)) {
-                    Ok(a) => (a, None),
-                    Err(e) => (vec![], Some(e.to_string())),
-                };
-            let selection =
-                sensor::select_adapter(&adapters, self.config.adapters.get(&uuid).copied());
-            let selected_adapter = if model.is_some() {
-                selection.as_ref().ok().copied()
-            } else {
-                None
-            };
-            let sensor_error = if model.is_none() {
-                Some("unsupported PCI device/subsystem; no sensor access".into())
-            } else {
-                error.or_else(|| selection.err().map(|e| e.to_string()))
-            };
-            devices.push(DeviceInfo {
+            let mut info = DeviceInfo {
+                configured_adapter: self.config.adapters.get(&uuid).cloned(),
                 gpu_uuid: uuid,
                 index,
                 pci_address,
                 model: model.map(str::to_string).unwrap_or(device.name()?),
                 sensor_supported: model.is_some(),
-                i2c_adapters: adapters,
-                selected_adapter,
-                sensor_error,
+                i2c_adapters: vec![],
+                host_i2c_adapters: vec![],
+                selected_adapter: None,
+                sensor_error: None,
                 capabilities: capabilities(&device),
-            });
+            };
+            self.resolve_adapter(&mut info);
+            devices.push(info);
         }
         Ok(devices)
+    }
+    fn resolve_adapter(&self, device: &mut DeviceInfo) {
+        let pci_dir = Path::new(sensor::PCI_ROOT).join(&device.pci_address);
+        sensor::assign(
+            device,
+            sensor::adapters(Path::new(sensor::I2C_ROOT), &pci_dir),
+        );
     }
     fn sample(&mut self, info: &DeviceInfo, sequence: u64) -> Reading {
         let start = Instant::now();
@@ -176,13 +172,19 @@ impl Backend for Hardware {
                         "GPU identity changed or unsupported"
                     );
                     let adapter = info
-                        .selected_adapter
-                        .context("sensor adapter unavailable; see device.sensor_error")?;
-                    let current = sensor::adapters(
-                        &Path::new("/sys/bus/pci/devices").join(&info.pci_address),
-                    )?;
-                    sensor::select_adapter(&current, Some(adapter))?;
-                    sensor::read(adapter)
+                        .host_i2c_adapters
+                        .iter()
+                        .find(|a| Some(a.bus) == info.selected_adapter)
+                        .with_context(|| {
+                            format!(
+                                "sensor adapter unavailable: {}",
+                                info.sensor_error.as_deref().unwrap_or("not selected")
+                            )
+                        })?;
+                    sensor::read(
+                        &Path::new(sensor::PCI_ROOT).join(&info.pci_address),
+                        adapter,
+                    )
                 })();
                 match sensor_result {
                     Ok(c) => reading.set_channels(c),
@@ -322,14 +324,16 @@ impl SimBackend {
 }
 impl Backend for SimBackend {
     fn devices(&mut self) -> Result<Vec<DeviceInfo>> {
-        Ok(vec![DeviceInfo {
+        let mut device = DeviceInfo {
             gpu_uuid: "GPU-SIMULATED-ASTRAL".into(),
             index: 0,
             pci_address: "0000:01:00.0".into(),
             model: "SIMULATED ROG-ASTRAL-RTX5090-O32G".into(),
             sensor_supported: true,
-            i2c_adapters: vec![1],
-            selected_adapter: Some(1),
+            configured_adapter: None,
+            i2c_adapters: vec![],
+            host_i2c_adapters: vec![],
+            selected_adapter: None,
             sensor_error: None,
             capabilities: Capabilities {
                 power_min_w: Some(400.0),
@@ -339,7 +343,17 @@ impl Backend for SimBackend {
                 control_status: "simulated".into(),
                 errors: vec![],
             },
-        }])
+        };
+        self.resolve_adapter(&mut device);
+        Ok(vec![device])
+    }
+    fn resolve_adapter(&self, device: &mut DeviceInfo) {
+        let adapter = I2cAdapter {
+            bus: 1,
+            name: "SIMULATED i2c adapter 1".into(),
+            pci_local: true,
+        };
+        sensor::assign(device, Ok(vec![adapter]));
     }
     fn sample(&mut self, _: &DeviceInfo, sequence: u64) -> Reading {
         let s = &self.fixture.samples[self.position.min(self.fixture.samples.len() - 1)];

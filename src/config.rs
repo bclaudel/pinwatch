@@ -24,7 +24,8 @@ pub struct Config {
     pub lock_dir: PathBuf,
     pub state_file: PathBuf,
     pub gpu_uuid: Option<String>,
-    pub adapters: BTreeMap<String, u32>,
+    /// GPU UUID -> exact sysfs name of its sensor adapter, e.g. "NVIDIA i2c adapter 1 at 1:00.0".
+    pub adapters: BTreeMap<String, String>,
     pub nvml_library: Option<PathBuf>,
     pub simulate: Option<PathBuf>,
 }

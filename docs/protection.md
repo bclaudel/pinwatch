@@ -122,8 +122,16 @@ will survive later load, driver resets, or another control manager.
   delay worker shutdown or other GPUs. Clients still see cache aging; systemd's
   stop timeout ultimately bounds process shutdown. No userspace guarantee can
   recover a hung driver.
-- Device list/adapters are fixed for a daemon run; missing devices may recover by
-  the same UUID/path, but new GPUs or re-numbered adapters require review/restart.
+- The device list is fixed for a daemon run; missing devices may recover by the
+  same UUID/path, but new GPUs require review/restart. The sensor adapter is
+  re-resolved by name under the GPU's PCI device on every poll, and its sysfs name
+  is checked again after opening, so re-numbered adapters are followed and a
+  reassigned bus number is never read.
+- Start-up: the unit is ordered after `modprobe@nvidia.service`. systemd resolves
+  `DeviceAllow=char-nvidia` only when the unit starts, so a daemon started before
+  the NVIDIA module loads is denied NVIDIA device access for its whole lifetime;
+  no in-process wait can fix that. An NVML initialization failure exits the daemon,
+  and `Restart=on-failure` starts a fresh one.
 - Restart: query actual cap and capabilities anew. A private atomic/fsynced history
   file retains the most recent control request/outcome per GPU, including partial
   or uncertain results, separately from a 64-event replay ring. Historical state

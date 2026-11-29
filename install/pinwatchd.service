@@ -1,6 +1,11 @@
 [Unit]
 Description=Pinwatch GPU connector monitoring and optional protection
-After=systemd-modules-load.service
+# DeviceAllow=char-nvidia is resolved from /proc/devices when the unit starts; a
+# module loaded later is never allowed (systemd.resource-control(5)). Load the
+# NVIDIA driver first, also when it is not in the initramfs. It registers the GPU's
+# I2C adapters while loading.
+Wants=modprobe@nvidia.service
+After=systemd-modules-load.service modprobe@nvidia.service
 
 [Service]
 Type=simple

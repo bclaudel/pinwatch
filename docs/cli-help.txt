@@ -17,7 +17,7 @@ Options:
       --uuid <UUID>
       --index <INDEX>
       --simulate <SIMULATE>          Force local simulation from a fixture, bypassing the daemon
-      --adapter <ADAPTER>            PCI-local adapter override for fallback (requires a single selected GPU)
+      --adapter <ADAPTER>            Sensor adapter name for fallback, exactly as `devices` lists it (requires a single selected GPU)
       --lock-dir <LOCK_DIR>
       --nvml-library <NVML_LIBRARY>
   -h, --help                         Print help
@@ -36,7 +36,7 @@ Options:
       --uuid <UUID>
       --index <INDEX>
       --simulate <SIMULATE>          Force local simulation from a fixture, bypassing the daemon
-      --adapter <ADAPTER>            PCI-local adapter override for fallback (requires a single selected GPU)
+      --adapter <ADAPTER>            Sensor adapter name for fallback, exactly as `devices` lists it (requires a single selected GPU)
       --lock-dir <LOCK_DIR>
       --nvml-library <NVML_LIBRARY>
   -h, --help                         Print help
@@ -54,7 +54,7 @@ Options:
       --uuid <UUID>
       --index <INDEX>
       --simulate <SIMULATE>          Force local simulation from a fixture, bypassing the daemon
-      --adapter <ADAPTER>            PCI-local adapter override for fallback (requires a single selected GPU)
+      --adapter <ADAPTER>            Sensor adapter name for fallback, exactly as `devices` lists it (requires a single selected GPU)
       --lock-dir <LOCK_DIR>
       --nvml-library <NVML_LIBRARY>
   -h, --help                         Print help
@@ -72,7 +72,7 @@ Options:
       --uuid <UUID>
       --index <INDEX>
       --simulate <SIMULATE>          Force local simulation from a fixture, bypassing the daemon
-      --adapter <ADAPTER>            PCI-local adapter override for fallback (requires a single selected GPU)
+      --adapter <ADAPTER>            Sensor adapter name for fallback, exactly as `devices` lists it (requires a single selected GPU)
       --lock-dir <LOCK_DIR>
       --nvml-library <NVML_LIBRARY>
   -h, --help                         Print help
@@ -90,7 +90,7 @@ Options:
       --uuid <UUID>
       --index <INDEX>
       --simulate <SIMULATE>          Force local simulation from a fixture, bypassing the daemon
-      --adapter <ADAPTER>            PCI-local adapter override for fallback (requires a single selected GPU)
+      --adapter <ADAPTER>            Sensor adapter name for fallback, exactly as `devices` lists it (requires a single selected GPU)
       --lock-dir <LOCK_DIR>
       --nvml-library <NVML_LIBRARY>
   -h, --help                         Print help

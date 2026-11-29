@@ -136,7 +136,7 @@ pub async fn run(config: Config) -> Result<()> {
     let mut worker = tokio::task::spawn_blocking(move || -> Result<()> {
         let mut backend = backend::open(&config)?;
         let devices = backend::select(&backend.devices()?, config.gpu_uuid.as_deref(), None)?;
-        let devices: Vec<_> = devices.into_iter().filter(|d| d.sensor_supported).collect();
+        let mut devices: Vec<_> = devices.into_iter().filter(|d| d.sensor_supported).collect();
         ensure!(!devices.is_empty(), "no supported ASUS Astral GPU found");
         // The socket is bound before GPU ownership. Give automatic local watchers
         // time to see it and release their locks; never unlink/bypass a lock.
@@ -175,7 +175,8 @@ pub async fn run(config: Config) -> Result<()> {
             sequence += 1;
             let mut snapshots = vec![];
             let mut times = vec![];
-            for (device, engine) in devices.iter().zip(&mut engines) {
+            for (device, engine) in devices.iter_mut().zip(&mut engines) {
+                backend.resolve_adapter(device);
                 let sampled = Instant::now();
                 let reading = backend.sample(device, sequence);
                 let age = (sampled.elapsed().as_millis() as u64).max(reading.sample_duration_ms);
